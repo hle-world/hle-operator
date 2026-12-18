@@ -27,8 +27,20 @@ class TargetRefused(SpecError):  # noqa: N818 — reads better as a noun at call
     """The target guard refused the upstream (kube API, metadata, excluded namespace...)."""
 
 
+# One guard per event loop, shared by every tunnel. A guard starts a
+# self-rescheduling background refresh of the API server's addresses that is
+# never cancelled, so building one per check (every recheck of every tunnel)
+# kept each of them, and its DNS timer, alive for the life of the process.
+_shared_guard: tuple[asyncio.AbstractEventLoop, KubernetesTargetGuard] | None = None
+
+
 def _default_guard() -> KubernetesTargetGuard:
-    return KubernetesTargetGuard.from_env()
+    """The process's guard, built from the environment on first use in a loop."""
+    global _shared_guard
+    loop = asyncio.get_running_loop()
+    if _shared_guard is None or _shared_guard[0] is not loop:
+        _shared_guard = (loop, KubernetesTargetGuard.from_env())
+    return _shared_guard[1]
 
 
 def build_service_url(namespace: str, name: str, port: int | str, scheme: str) -> str:
