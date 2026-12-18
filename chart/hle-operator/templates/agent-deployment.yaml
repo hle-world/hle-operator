@@ -47,6 +47,13 @@ spec:
             # the value is in place when it does.
             - name: HLE_INSTALL_METHOD
               value: kubernetes
+            # The readiness probe below starts a Python interpreter every
+            # period. In an image without precompiled stdlib bytecode, each
+            # start tries (and, as non-root, fails) to write .pyc files under
+            # unique temp names, leaking negative dentries into this pod's
+            # memory cgroup. The image is not built here, so switch it off.
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:
