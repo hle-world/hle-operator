@@ -160,9 +160,17 @@ spec:
           # Ready only once a welcomed control connection has recorded its pid
           # under HLE_HOME. A missing token or a dropped channel keeps the pod
           # out of Service endpoints.
+          #
+          # The same check as `hle agent status --ready` (hle_client.agent_state
+          # .is_ready: $HLE_HOME/connected names a positive, live pid), done in
+          # sh. Starting a Python interpreter every period cost a few hundred ms
+          # of CPU and leaked kernel slab into the pod's memory cgroup.
           readinessProbe:
             exec:
-              command: ["hle", "agent", "status", "--ready"]
+              command:
+                - sh
+                - -c
+                - 'pid=$(cat "$HLE_HOME/connected") && [ "$pid" -gt 0 ] && kill -0 "$pid"'
             initialDelaySeconds: 5
             periodSeconds: 30
             timeoutSeconds: 5

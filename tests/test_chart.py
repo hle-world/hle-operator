@@ -9,6 +9,7 @@ migration off `apiKey`/`agent.token`, the handover strategy and scoped RBAC.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -277,7 +278,61 @@ class TestReadinessProbe:
     def test_readiness_probe_waits_for_the_agent(self):
         deployment = _deployment(_render("credential.value=hle_x"), "-operator")
         probe = _container(deployment, "operator")["readinessProbe"]
-        assert probe["exec"]["command"] == ["hle", "agent", "status", "--ready"]
+        command = probe["exec"]["command"]
+        assert command[:2] == ["sh", "-c"]
+        assert "$HLE_HOME/connected" in command[2]
+
+    @requires_helm
+    def test_readiness_probe_does_not_start_python(self):
+        # A Python interpreter per probe period leaked kernel slab into the
+        # pod's memory cgroup (failed .pyc writes under unique temp names).
+        deployment = _deployment(_render("credential.value=hle_x"), "-operator")
+        command = _container(deployment, "operator")["readinessProbe"]["exec"]["command"]
+        assert command[0] == "sh"
+        assert "hle " not in command[2]
+        assert "python" not in command[2]
+
+    @requires_helm
+    @pytest.mark.skipif(shutil.which("sh") is None, reason="sh not on PATH")
+    def test_readiness_probe_matches_agent_state_is_ready(self, tmp_path: Path):
+        """The sh probe agrees with hle_client.agent_state.is_ready on every case."""
+        from hle_client import agent_state
+
+        deployment = _deployment(_render("credential.value=hle_x"), "-operator")
+        command = _container(deployment, "operator")["readinessProbe"]["exec"]["command"]
+
+        dead = subprocess.Popen(["true"])  # noqa: S607 — a pid that has exited
+        dead.wait()
+        cases = {
+            "missing": None,
+            "live": str(os.getpid()),
+            "dead": str(dead.pid),
+            "zero": "0",
+            "negative": "-1",
+            "garbage": "not-a-pid",
+            "empty": "",
+        }
+        for case, content in cases.items():
+            marker = tmp_path / "connected"
+            marker.unlink(missing_ok=True)
+            if content is not None:
+                marker.write_text(content)
+            result = subprocess.run(  # noqa: S603 — argv from the rendered chart
+                command,
+                env={"HLE_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                check=False,
+            )
+            ready, _reason = agent_state.is_ready(tmp_path)
+            assert (result.returncode == 0) is ready, case
+
+    @requires_helm
+    def test_sidecar_agent_does_not_write_bytecode(self):
+        # The legacy-mode agent Deployment runs another image with a Python
+        # exec probe; it must not try to write .pyc on every probe either.
+        docs = _render("mode=legacy", "apiKey.value=full", "agent.enabled=true")
+        agent = _container(_deployment(docs, "-operator-agent"), "agent")
+        assert _env(agent)["PYTHONDONTWRITEBYTECODE"] == "1"
 
     @requires_helm
     def test_legacy_has_no_agent_readiness_probe(self):
